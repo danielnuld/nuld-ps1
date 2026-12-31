@@ -6,7 +6,10 @@ only the disc drive, its music and voices, and the memory card are provided by s
 
 - Consoles: SCPH-75000 and 77000 with ROM 2.20 (checked on an SCPH-75001).
 - Games: `PS1/*.bin` (2352 bytes per sector) or `POPS/*.VCD`. Saves go to `<game>.mcd`, next to the game.
-- Not yet: audio CD tracks, games with more than one disc, older consoles.
+- Several discs: `Game (Disc 1).bin`, `Game (Disc 2).bin`; the in-game menu changes them. Not tried with a real game yet.
+- In-game menu: L1+L2+R1+R2+START+SELECT, or the buttons set in NULD. Change disc, restart or power off the console.
+- Not yet: audio CD tracks, other consoles (fat models included: they have a different processor).
 
 `./build.sh NULD_DIR [OUT]` builds `ps1.elf`; NULD_DIR is a checkout of NULD (its loading curtain is used). It needs ps2dev, clang and lld.
 `./test.sh` runs the checks that need no console.
+`CHECK=1 ./build.sh` also refuses to build PowerPC code other than the one tried on a console (`ppc.sha256`).
