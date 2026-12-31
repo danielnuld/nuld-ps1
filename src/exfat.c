@@ -21,14 +21,14 @@ static int wanted(const char *nm, int n, int folder, int want, const ex_file *f,
 {
 	int j, d = 0, e = 0;
 	if (!folder != !(want & 0x10)) return 0;
-	if (ex_want && *ex_want && want != 0x40) {
+	if (ex_want && *ex_want && want < 0x40) {
 		while (ex_want[d] && ex_want[d] != '/') d++;
 		while (ex_want[e]) e++;
 		return want == 0x10 ? same(nm, n, ex_want, d) : same(nm, n, ex_want + d + 1, e - d - 1);
 	}
 	if (want == 0x10) return n == 3 && up(nm[0]) == 'P' && up(nm[1]) == 'S' && nm[2] == '1';
-	if (n < 5 || n > 127 || nm[0] == '.' || nm[n - 4] != '.' || up(nm[n - 3]) != "BM"[want >> 6] || up(nm[n - 2]) != "IC"[want >> 6] || up(nm[n - 1]) != "ND"[want >> 6]) return 0;
-	if (want == 0x40) for (j = 0; j < n - 3; j++) if (nm[j] != f->name[j]) return 0;
+	if (n < 5 || n > 127 || nm[0] == '.' || nm[n - 4] != '.' || up(nm[n - 3]) != "BMC"[want >> 6] || up(nm[n - 2]) != "ICU"[want >> 6] || up(nm[n - 1]) != "NDE"[want >> 6]) return 0;
+	if (want >= 0x40) for (j = 0; j < n - 3; j++) if (nm[j] != f->name[j]) return 0;
 	return want != 0x20 || (*skip)++ >= ex_skip;
 }
 static u32 dir(u32 c, int want, ex_file *f, int *contig) // want: 0x10 a folder called PS1, 0x20 the first *.BIN, 0x40 f->name with .MCD. Returns its first cluster
@@ -100,10 +100,18 @@ static int pieces(u32 c, int con, ex_file *f)
 	}
 	return 0;
 }
+static u32 folder; static int fcon;
+int ex_cue(ex_file *f, ex_file *cue)
+{
+	int i, con = fcon; u32 c;
+	for (i = 0; i < 128; i++) cue->name[i] = f->name[i];
+	cue->n = 0, cue->first = 0, cue->base = 0;
+	return !(c = dir(folder, 0x80, cue, &con)) || pieces(c, con, cue);
+}
 int ex_find(int (*rd)(u32, u8 *), ex_file *f, ex_file *save)
 {
-	u32 v = 0, c, i, folder;
-	int con = 0, fcon;
+	u32 v = 0, c, i;
+	int con = 0;
 	RD = rd, fbat = 0, f->bytes = 0, save->n = 0, save->first = 0, save->base = 0;
 	if (!rd(0, b)) return 1;
 	if (!kind(b)) {
@@ -135,7 +143,8 @@ int ex_find(int (*rd)(u32, u8 *), ex_file *f, ex_file *save)
 	if ((i = pieces(c, con, f))) return i;
 	f->bytes -= f->base * 512;
 	for (i = 0; i < 128; i++) save->name[i] = f->name[i];
-	if ((c = dir(folder, 0x40, save, &fcon)) && (save->bytes != 131072 || pieces(c, fcon, save))) save->n = 0;
+	con = fcon;
+	if ((c = dir(folder, 0x40, save, &con)) && (save->bytes != 131072 || pieces(c, con, save))) save->n = 0;
 	return 0;
 }
 u32 ex_map(const ex_file *f, u32 s, u32 *run)

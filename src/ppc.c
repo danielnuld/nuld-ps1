@@ -3,6 +3,7 @@
 #include "rep.h"
 #include "cd.h"
 #include "exfat.h"
+#include "cue.h"
 #include "mc.h"
 #include "usb.h"
 // what to play: whoever loads this finds the mark in the image and fills it in
@@ -365,7 +366,10 @@ static int sector(cd_u32 l, cd_u8 *o)
 // ---- the PS1's side
 static void irq(int l) { if (l) R.irqs++, IntcAssertRequest(2); }
 static void xa(const cd_u8 *s) { if (s) R.xas++, snd_xa(s); else snd_reset(); }
-static cd_host H = {sector, irq, xa, 0};
+static void cdda(const cd_u8 *s) { R.xas++, snd_cdda(s); }
+static cd_host H = {sector, irq, xa, 0, cdda};
+static u32r toc[4][99] BIG; static int nt[4];
+static void image(void) { H.sectors = F.bytes / 2352, H.toc = toc[cur], H.tracks = nt[cur]; }
 #ifndef GAME
 #define GAME 0
 #endif
@@ -416,7 +420,7 @@ static void menu(void) // what was chosen, a little per tick
 	if (mst == 2) { // the disc is out for 2 s: games look for the lid open, and then closed
 		if (!gone && d > 1500000 && (DEV || !busy())) {
 			if (DEV) drop = air; else take(), shut(), give();
-			gone = 1, cur = mdisc, lo = hi = 0, H.sectors = F.bytes / 2352, show();
+			gone = 1, cur = mdisc, lo = hi = 0, image(), show();
 		} else if (gone && d > 2000000) gone = 0, cd_lid(0), mst = 0, show();
 	}
 #ifdef RESTART
@@ -568,6 +572,8 @@ static const char *disc(int n) // the name of the game's disc n, from 0. NULL: i
 }
 static int mcat;
 static int stage = 1; // not in .bss
+static int tracked;
+static int cue(unsigned i, unsigned char *b) { u32r run, s = ex_map(&X, i, &run); return s && peek(s, b); }
 static u32r run(void) // called once per stage, so that the screen can tell where it stops
 {
 	static u8 b[512];
@@ -600,6 +606,15 @@ static u32r run(void) // called once per stage, so that the screen can tell wher
 		if (!nd) R.found = i;
 		if (!i && ++nd < 4 && disc(nd)) stage = 6; // the same name with the next number
 		return stage == 6 ? 0x50000000 | R.lba : 0xFEEDFACE;
+	case 7: // the audio tracks of each disc
+		if (tracked < nd) {
+			more = 0, fresh = 16, i = 1;
+			if (!ex_cue(&D[tracked], &X)) i = cue_tracks(cue, X.bytes, D[tracked].bytes / 2352, toc[tracked]);
+			publish();
+			if (!more) nt[tracked++] = i;
+			stage = 7;
+			return 0x50000000 | R.lba;
+		} // fall through
 	default:
 		if (R.found || !M.n || R.save) goto last;
 		for (i = 0; i < 16; i++, mcat++) if (!one(ex_map(&M, mcat, &run), mc_data + mcat * 512)) { R.save = 2; goto last; } // unreadable: the game sees no memory card, and nothing is written
@@ -623,7 +638,7 @@ static u32r run(void) // called once per stage, so that the screen can tell wher
 last:
 	if (ask.pad[2] < nd) cur = ask.pad[2]; // the one asked for; ask.want is always disc 1, which has the memory card
 	if (!R.found) {
-		H.sectors = F.bytes / 2352, R.bytes = F.bytes, R.pieces = F.n;
+		image(), R.bytes = F.bytes, R.pieces = F.n;
 		if (one(ex_map(&F, 16 * 2352 / 512, &run), b)) R.sector0 = b[256 + 24 + 1] == 'C' && b[256 + 24 + 2] == 'D' && b[256 + 15] == 2; // 16 * 2352 = 73 * 512 + 256
 		for (i = 0; i < 31; i++) R.name[i] = F.name[i];
 	}

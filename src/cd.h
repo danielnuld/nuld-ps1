@@ -5,7 +5,9 @@ typedef struct {
 	int (*sector)(cd_u32 lba, cd_u8 *buf); // 2352 raw bytes; 0 = could not read, -1 = not yet
 	void (*irq)(int level);                // the CD line to I_STAT bit 2
 	void (*xa)(const cd_u8 *sector);       // an XA-ADPCM sector to play, or 0. Called with 0 when the disc stops
-	cd_u32 sectors;                        // the image's length, one data track
+	cd_u32 sectors;                        // the image's length
+	void (*cdda)(const cd_u8 *sector);     // a sector of an audio track to play; xa(0) when it stops
+	const cd_u32 *toc; int tracks;         // where each track starts; the first is the data. 0 or 1: there is no other
 } cd_host;
 void cd_reset(const cd_host *h);
 cd_u8 cd_read(int reg);

@@ -3,4 +3,5 @@ typedef struct { unsigned probe, level, vol, played, dry, dropped, stuck, busy, 
 extern snd_info snd;
 void snd_reset(void);
 void snd_xa(const unsigned char *s);  // a whole 2352-byte sector
+void snd_cdda(const unsigned char *s); // a sector of an audio track
 void snd_tick(unsigned clock, int muted); // the PowerPC's clock; often

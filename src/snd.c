@@ -123,7 +123,8 @@ static void start(unsigned clock) // both voices, from block `played` on
 	on = 1, n = sub = ph = 0, vol[0] = vol[1] = -1, since = a ? 0 : clock | 1;
 	if (a) rest(3 * 10031), WR(V * 16 + 14, BASE >> 3), WR(V * 16 + 30, (BASE + SIDE) >> 3); // a new note repeats from its own start: put the ring's back, once it has begun
 }
-void snd_reset(void) { qr = qw = 0; if (on || wrote || off || side) stop(); }
+static int part, heard[2][2]; // sectors of an audio track already in the place being filled
+void snd_reset(void) { qr = qw = part = 0, heard[0][0] = heard[0][1] = heard[1][0] = heard[1][1] = 0; if (on || wrote || off || side) stop(); }
 void snd_xa(const unsigned char *s)
 {
 	int c = s[19], i = qw % NQ;
@@ -131,6 +132,16 @@ void snd_xa(const unsigned char *s)
 	if (qw - qr == NQ || xa_spu(s, q[i].d[0], q[i].d[1]) < 0) { snd.dropped++; return; }
 	q[i].st = c & 1, q[i].len = c & 1 ? XA_BLOCKS * 8 : XA_BLOCKS * 16, q[i].pitch = c & 4 ? 0x6DB : 0xDB7, qw++;
 	for (c = 0; c < q[i].len / CH; c++) q[i].sum[0][c] = sum(q[i].d[0] + c * CH), q[i].sum[1][c] = sum(q[i].d[1] + c * CH);
+}
+void snd_cdda(const unsigned char *s) // four sectors make 84 blocks a side: a whole number of sends
+{
+	int c, i = qw % NQ;
+	snd.probe = 2;
+	if (qw - qr == NQ) { snd.dropped++; return; }
+	pcm_spu(s, q[i].d[0] + part * 336, q[i].d[1] + part * 336, heard);
+	if (++part < 4) return;
+	part = 0, q[i].st = 1, q[i].len = 1344, q[i].pitch = 0x1000, qw++;
+	for (c = 0; c < 1344 / CH; c++) q[i].sum[0][c] = sum(q[i].d[0] + c * CH), q[i].sum[1][c] = sum(q[i].d[1] + c * CH);
 }
 void snd_tick(unsigned clock, int muted)
 {
@@ -168,7 +179,7 @@ void snd_tick(unsigned clock, int muted)
 		if (q[i].st != st || q[i].pitch != pitch) { if (on) { if (off) goto out; stop(); } st = q[i].st, pitch = q[i].pitch; }
 		e = SIDE / 16;
 		if (!off && !side && (int)(wrote - played) > (int)(e - q[i].len / 16 - 8)) goto out; // full: the sector waits
-		a = wrote % e * 16 + off, b = q[i].d[side] + off;
+		a = (wrote % e * 16 + off) % SIDE, b = q[i].d[side] + off;
 		if (sum(b) != q[i].sum[side][off / CH]) { snd.spoiled++; for (l = 0; l < CH; l++) b[l] = 0; q[i].sum[side][off / CH] = sum(b); } // silence, rather than noise
 		r = b[CH - 15]; if (a + CH == SIDE) b[CH - 15] = 3; // the last block goes back to the first
 		l = lock(), e = send(BASE + side * SIDE + a, b), unlock(l), b[CH - 15] = r;
