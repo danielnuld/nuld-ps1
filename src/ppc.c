@@ -366,6 +366,25 @@ static int sector(cd_u32 l, cd_u8 *o)
 // ---- the PS1's side
 static void irq(int l) { if (l) R.irqs++, IntcAssertRequest(2); }
 static void xa(const cd_u8 *s) { if (s) R.xas++, snd_xa(s); else snd_reset(); }
+// voices 22 and 23 and the registers that start and stop them, while our music is on them: silent for the game, and out of its reach. Else, straight to the chip
+static u32r spur(u32r a, u32r size)
+{
+	u32r v;
+	if (size == 1) v = *(volatile u8 *)a; else if (size == 2) v = *(volatile unsigned short *)a; else v = *(volatile u32r *)a;
+	SYNC();
+	if (a < 0x1F801D80 && snd_on()) { if ((a & 15) == 12) v = size == 4 ? v & 0xFFFF0000 : 0; else if ((a & 14) == 12) v = 0; }
+	return v;
+}
+static void spuw(u32r a, u32r v, u32r size)
+{
+	if (snd_on()) {
+		if (a < 0x1F801D80) return;
+		if (a == 0x1F801D8A || a == 0x1F801D8E) v &= ~0xC0;
+		if (size == 4 && (a == 0x1F801D88 || a == 0x1F801D8C)) v &= ~0xC00000;
+	}
+	if (size == 1) *(volatile u8 *)a = v; else if (size == 2) *(volatile unsigned short *)a = v; else *(volatile u32r *)a = v;
+	SYNC();
+}
 static void cdda(const cd_u8 *s) { R.xas++, snd_cdda(s); }
 static cd_host H = {sector, irq, xa, 0, cdda};
 static u32r toc[4][99] BIG; static int nt[4];
@@ -538,6 +557,7 @@ void after_reset(void) // the end of CoreReset: its tables are new
 		fly = 0, R.sdinit = card(), st = SHUT, lo = hi = 0;
 		cd_reset(&H), us = prm = 0, tclk = now(), tpart = 0, snd.probe = 0;
 		MemMapHardware(0x1F801800, 16, cdr, cdw);
+		MemMapHardware(0x1F801D60, 48, spur, spuw);
 		sel = 0, MemMapHardware(0x1F801040, 16, sior, siow);
 		DmacRegisterHandler(3, dma_start, dma_exec);
 		AddEvent(PERIOD, tick, 0);

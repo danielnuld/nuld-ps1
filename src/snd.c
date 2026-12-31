@@ -21,11 +21,11 @@ static void unlock(int k) { __asm__ volatile("eieio; sync; mtmsr %0; isync" ::"r
 enum { KON = 0x18A, KOFF = 0x18E, FM = 0x192, NOISE = 0x196, ECHO = 0x19A, TSA = 0x1A6, FIFO = 0x1A8, CNT = 0x1AA, STAT = 0x1AE, ENDX = 0x19E, CDL = 0x1B0, CDR = 0x1B2 };
 #define RD(r) GET(0x1F801C00 + (r))
 #define WR(r, v) SET(0x1F801C00 + (r), v)
-// ponytail: fixed voices and memory, measured with Tony Hawk's Pro Skater (it plays 0-7, and never writes 62F10h-7093Fh). Other games need them chosen while they run.
+// ponytail: fixed voices and place, free in Tony Hawk's Pro Skater (it plays 0-7, and never writes 62F10h-7093Fh). Marvel vs. Capcom uses all of them: its registers are answered for us in ppc.c, and its bytes are put away and given back here
 #define V 22
 #define BITS(st) ((st) ? 0xC0 : 0x40) // voices 22 and 23 in the upper halves
-#define SIDE 0x6300 // bytes of the ring of each side: 22 stereo sectors, 1.2 s
-#define BASE 0x63000
+#define SIDE 0x2400 // bytes of the ring of each side: 8 stereo sectors, 0.4 s
+#define BASE 0x6AE00
 #define AHEAD 360 // blocks waiting before it starts: 5 stereo sectors, 0.27 s
 #define NQ 8
 #define CH 64 // bytes sent at a time
@@ -114,6 +114,63 @@ static int send(unsigned a, const unsigned char *b) // put, look, and again if i
 	if (++row == 8) snd.blind = 2; // reading does not work here: as before, without looking
 	return 1;
 }
+static unsigned laid[2 * SIDE / CH]; static int used; // sums of what we last left in each piece of the ring; 0: it is the game's; 1: ours, but it may have arrived damaged
+static unsigned char held[2 * SIDE] BIG, has[2 * SIDE / CH]; // what the game had there
+#define MARK(b) (sum(b) | 0x10000)
+static int ours(unsigned p, unsigned char *g) // is it still what we left there? 0 = the game's, and g holds it; -1 = not now; -2 = cannot tell
+{
+	static unsigned char h[CH]; int i, k, n, same = 0;
+	if (laid[p] == 1) return 1;
+	if ((k = back(BASE + p * CH, g)) < 1) goto no;
+	for (n = 0; n < 16; n++) { // a reading may come wrong: three alike, five where our music was, or ours
+		if (laid[p] && MARK(g) == laid[p]) return 1;
+		if ((k = back(BASE + p * CH, h)) < 1) goto no;
+		for (i = 0; i < CH && g[i] == h[i]; i++) {}
+		if (i < CH) same = 0; else if (++same == (laid[p] ? 4 : 2)) return 0;
+		for (i = 0; i < CH; i++) g[i] = h[i];
+	}
+	return -2;
+no:
+	if (k < 0) snd.blind = 1;
+	return k < 0 ? -2 : -1;
+}
+static int keep(unsigned p) // before our music goes over a piece: put the game's bytes away. 0 = not now
+{
+	static unsigned char g[CH]; static int tries; int i, k = snd.blind ? -2 : ours(p, g);
+	if (k == -1) { snd.busy++; if (tries < 8) return tries++, 0; } // a game that never looks at its channel's notice would keep us waiting for ever: once is enough, and its bytes are not kept
+	else tries = 0;
+	if (!k) { for (i = 0; i < CH; i++) held[p * CH + i] = g[i]; has[p] = 1, snd.kept++; }
+	else if (!laid[p]) has[p] = 0;
+	return laid[p] = 1;
+}
+static void mend(void) // the music is over: everything back in its place, three pieces per tick
+{
+	static unsigned char g[CH]; static unsigned p; int i, n = 0, k;
+	for (i = 0; i < 2 * SIDE / CH; i++, p = (p + 1) % (2 * SIDE / CH)) {
+		if (!laid[p]) continue;
+		if (n++ == 3) return;
+		k = snd.blind || !has[p] ? -2 : ours(p, g);
+		if (k == -1) return;
+		if (k == 1) { laid[p] = 1; if (!send(BASE + p * CH, held + p * CH)) return; }
+		laid[p] = 0;
+	}
+	used = 0;
+}
+// A game may keep samples of its own where our ring is. One we have written over has no end any more: it would sound for ever, and games wait for silence.
+static void hush(void) // one of the game's voices per tick
+{
+	static int v, back2 = -1, was; static unsigned char g[CH]; unsigned a, d; int k, bit;
+	if (back2 >= 0) { if (!RD(back2 * 16 + 10)) WR(back2 * 16 + 10, was); back2 = -1; return; } // its release, as the game had it, unless it has set another
+	if (!used) return;
+	v = (v + 1) % V, a = RD(v * 16 + 6) << 3, d = a - BASE;
+	if (d >= 2 * SIDE && d + 0x8000 >= 0x8000) return; // it starts neither in the ring nor in the 32 KB before it
+	if (!RD(v * 16 + 12)) return;
+	bit = 1 << (v & 15), k = v >> 4 << 1;
+	if (d < 2 * SIDE) { if (!laid[d / CH] || back(a & ~(CH - 1), g) != 1 || MARK(g) != laid[d / CH]) return; } // the game put it there after us: it is whole
+	else if (!(RD(0x19C + k) & bit) || RD(v * 16 + 14) << 3 != a || back(a & ~(CH - 1), g) != 1 || g[(a & (CH - 1)) + 1] & 4) return; // it has not gone round, or it is a loop of the game's own
+	was = RD(v * 16 + 10), back2 = v, WR(v * 16 + 10, 0), WR(0x18C + k, bit), snd.hushed++;
+}
+int snd_on(void) { return on; }
 static void voice(int v, unsigned a, unsigned p) { v *= 16, WR(v, 0), WR(v + 2, 0), WR(v + 4, p), WR(v + 6, a >> 3), WR(v + 8, 0x000F), WR(v + 10, 0), WR(v + 14, a >> 3); }
 static void stop(void) { WR(KOFF, 0xC0); on = 0, wrote = played = sub = ph = off = 0, side = 0, vol[0] = vol[1] = -1; }
 static void start(unsigned clock) // both voices, from block `played` on
@@ -123,12 +180,12 @@ static void start(unsigned clock) // both voices, from block `played` on
 	on = 1, n = sub = ph = 0, vol[0] = vol[1] = -1, since = a ? 0 : clock | 1;
 	if (a) rest(3 * 10031), WR(V * 16 + 14, BASE >> 3), WR(V * 16 + 30, (BASE + SIDE) >> 3); // a new note repeats from its own start: put the ring's back, once it has begun
 }
-static int part, heard[2][2]; // sectors of an audio track already in the place being filled
+static unsigned fed; static int part, heard[2][2]; // sectors of an audio track already in the place being filled
 void snd_reset(void) { qr = qw = part = 0, heard[0][0] = heard[0][1] = heard[1][0] = heard[1][1] = 0; if (on || wrote || off || side) stop(); }
 void snd_xa(const unsigned char *s)
 {
 	int c = s[19], i = qw % NQ;
-	snd.probe = 2;
+	snd.probe = 2, fed = last;
 	if (qw - qr == NQ || xa_spu(s, q[i].d[0], q[i].d[1]) < 0) { snd.dropped++; return; }
 	q[i].st = c & 1, q[i].len = c & 1 ? XA_BLOCKS * 8 : XA_BLOCKS * 16, q[i].pitch = c & 4 ? 0x6DB : 0xDB7, qw++;
 	for (c = 0; c < q[i].len / CH; c++) q[i].sum[0][c] = sum(q[i].d[0] + c * CH), q[i].sum[1][c] = sum(q[i].d[1] + c * CH);
@@ -136,7 +193,7 @@ void snd_xa(const unsigned char *s)
 void snd_cdda(const unsigned char *s) // four sectors make 84 blocks a side: a whole number of sends
 {
 	int c, i = qw % NQ;
-	snd.probe = 2;
+	snd.probe = 2, fed = last;
 	if (qw - qr == NQ) { snd.dropped++; return; }
 	pcm_spu(s, q[i].d[0] + part * 336, q[i].d[1] + part * 336, heard);
 	if (++part < 4) return;
@@ -147,15 +204,19 @@ void snd_tick(unsigned clock, int muted)
 {
 	int more;
 	unsigned dt = clock - last, a, e; int l, r, i; unsigned char *b;
-	last = clock;
-	if (!on && qr == qw && wrote < AHEAD) return;
+	last = clock, hush();
+	if (!on && qr == qw && wrote < AHEAD) {
+		if (wrote && clock - fed > 200000000) snd_reset(); // 0.45 s and nothing more came: it was the end
+		if (used && !wrote && quiet()) i = lock(), mend(), unlock(i);
+		return;
+	}
 	i = RD(CNT), l = RD(CDL), r = RD(CDR), snd.vol = (unsigned)i << 16 | l; // the game's own CD switch and volume
 	if (muted || !(i & 1)) l = r = 0;
 	if (on) {
 		sub += dt, ph += sub / sample * pitch, sub %= sample;
 		for (; ph >= 28 << 12; ph -= 28 << 12) played++;
-		if (since && RD(ENDX) & 0x40) { // our voice has just reached the end of its ring for the first time: how long did it take?
-			e = (clock - since) / (((SIDE / 16 - 1) * 28 << 12) / pitch), since = 0;
+		if (since && RD(ENDX) & 0x40) { // our voice has just reached the end of its ring for the first time: how long did it take? It happened somewhere within this tick: half of it, then
+			e = (clock - since - dt / 2) / ((SIDE / 16 * 28 << 12) / pitch), since = 0;
 			if (e > 8000 && e < 12000) snd.rate = sample = e;
 		}
 		if ((int)(wrote - played) < 8) { snd.dry++, stop(); return; } // the disc stopped or is late: start again when there is enough
@@ -182,8 +243,9 @@ void snd_tick(unsigned clock, int muted)
 		a = (wrote % e * 16 + off) % SIDE, b = q[i].d[side] + off;
 		if (sum(b) != q[i].sum[side][off / CH]) { snd.spoiled++; for (l = 0; l < CH; l++) b[l] = 0; q[i].sum[side][off / CH] = sum(b); } // silence, rather than noise
 		r = b[CH - 15]; if (a + CH == SIDE) b[CH - 15] = 3; // the last block goes back to the first
-		l = lock(), e = send(BASE + side * SIDE + a, b), unlock(l), b[CH - 15] = r;
+		l = lock(), e = keep((side * SIDE + a) / CH) && send(BASE + side * SIDE + a, b), unlock(l), l = MARK(b), b[CH - 15] = r;
 		if (!e) goto out;
+		used = 1, laid[(side * SIDE + a) / CH] = l;
 		if ((off += CH) == (unsigned)q[i].len) {
 			off = 0;
 			if (side || !st) side = 0, wrote += q[i].len / 16, snd.played++, qr++;
