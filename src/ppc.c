@@ -281,8 +281,8 @@ static void keys(u32r k) // every button held, as libpad numbers them
 	if (swal) { if (!k) swal = 0; return; }
 	if (!mst) { if (COMBO && (k & COMBO) == COMBO) mst = swal = 1, mrow = 0, mdisc = cur; }
 	else if (mst == 1) {
-		if (n & 0x10) do mrow = (mrow + 3) & 3; while (mrow == 1 && nd < 2);
-		if (n & 0x40) do mrow = (mrow + 1) & 3; while (mrow == 1 && nd < 2);
+		if (n & 0x10) do mrow = (mrow + ROWS - 1) % ROWS; while (mrow == 1 && nd < 2);
+		if (n & 0x40) do mrow = (mrow + 1) % ROWS; while (mrow == 1 && nd < 2);
 		if (mrow == 1 && n & 0xA0) mdisc = (mdisc + (n & 0x20 ? 1 : nd - 1)) % nd;
 		if (n & 0x2000 || (n & 0x4000 && (!mrow || (mrow == 1 && mdisc == (u32r)cur)))) mst = 0, swal = 1;
 		else if (n & 0x4000) mst = mrow == 1 ? 2 : 3, m0 = us, swal = 1;
@@ -385,19 +385,23 @@ static void time(void) // the real clock, 442.4 MHz: a PS1 running from its ROM 
 	cd_tick(us);
 }
 static void ms(int n) { u32r t; while (n--) for (t = now(); now() - t < 442368;) {} }
-static void ps2(int off) // out of PS1 mode, which Sony's code never does: GmifSetPSMode the other way round. With that bit left on, the ROM starts a PS1 again, and the drive's chip takes no PS2 command
+#ifdef RESTART
+static void note(int n) // how the drive's chip answers, left in the PS1's memory for the EE to pick up (menu.c)
 {
-	volatile u8 *cd = (volatile u8 *)0x1F402016; u32r sp, msr, i, up;
+	volatile u32r *o = (volatile u32r *)0x401F0000; volatile u8 *cd = (volatile u8 *)0x1F402000;
+	o[1 + n * 2] = cd[5] << 24 | cd[0x0A] << 16 | cd[0x0F] << 8 | cd[0x17], o[2 + n * 2] = *(volatile u32r *)0x1F801450;
+	o[0] = 0x4E554C44 + n; SYNC(); SEND(o, 64);
+}
+static void ps2(void) // out of PS1 mode, which Sony's code never does: GmifSetPSMode the other way round. With that bit left on, the ROM starts a PS1 again
+{
+	u32r sp, msr, i, up;
 	__asm__ volatile("mfmsr %0; wrteei 0; mr %1,1" : "=r"(msr), "=r"(sp));
 	*(volatile u32r *)0x1F801604 = 0; SYNC(); // USB
+	note(0);
 	__asm__ volatile("mtdcr 51,%0" ::"r"(0x40000000));
 	*(volatile u32r *)0x1F801450 &= ~8; SYNC(); ms(20);
 	__asm__ volatile("mtdcr 51,%0" ::"r"(0xC0000000)); ms(20);
-	if (off) {
-		for (i = 0; i < 500 && cd[1] & 0x80; i++) ms(1); // busy
-		for (i = 0; i < 16 && !(cd[1] & 0x40); i++) (void)cd[2]; // an answer nobody read
-		SYNC(); cd[0] = 0x0F; SYNC(); ms(3000); // power off; if it does not, start again
-	}
+	note(1), ms(200);
 	V(0xA04CA4) = 0x4E800020; // no hook: a PS1 disc started later is Sony's own business
 	__asm__ volatile("dcbst 0,%0; sync; icbi 0,%0; isync" ::"r"(0xA04CA4));
 	((void (*)(u32r))0xA04BF8)(0); // CoreReset(PS2 mode)
@@ -405,6 +409,7 @@ static void ps2(int off) // out of PS1 mode, which Sony's code never does: GmifS
 	__asm__ volatile("mtmsr %0; isync; mr 1,%1; mtctr %2; bctr" ::"r"(msr), "r"(sp), "r"(0xA04E88));
 	__builtin_unreachable();
 }
+#endif
 static void menu(void) // what was chosen, a little per tick
 {
 	static u32r gone; u32r i, d = us - m0;
@@ -413,14 +418,17 @@ static void menu(void) // what was chosen, a little per tick
 			if (DEV) drop = air; else take(), shut(), give();
 			gone = 1, cur = mdisc, lo = hi = 0, H.sectors = F.bytes / 2352, show();
 		} else if (gone && d > 2000000) gone = 0, cd_lid(0), mst = 0, show();
-	} else if (mst == 3) { // not before what the game saved is on the card, and its last write has had time to end
+	}
+#ifdef RESTART
+	else if (mst == 3) { // not before what the game saved is on the card, and its last write has had time to end
 		for (i = 0; i < 8; i++) if (mc_dirty[i] && d < 10000000) m0 += gone ? d : 0, gone = 0;
 		if (!gone) gone = 1, m0 = us; else if (d > 1600000) {
 			R.menu[3] = mrow, publish();
 			for (d = now(); now() - d < 442368 * 100;) {} // the EE lets go of this side
-			ps2(mrow == 3);
+			ps2();
 		}
 	}
+#endif
 }
 static void sound(void)
 {
@@ -613,6 +621,7 @@ static u32r run(void) // called once per stage, so that the screen can tell wher
 	publish();
 	return 0xFEEDFACE;
 last:
+	if (ask.pad[2] < nd) cur = ask.pad[2]; // the one asked for; ask.want is always disc 1, which has the memory card
 	if (!R.found) {
 		H.sectors = F.bytes / 2352, R.bytes = F.bytes, R.pieces = F.n;
 		if (one(ex_map(&F, 16 * 2352 / 512, &run), b)) R.sector0 = b[256 + 24 + 1] == 'C' && b[256 + 24 + 2] == 'D' && b[256 + 15] == 2; // 16 * 2352 = 73 * 512 + 256

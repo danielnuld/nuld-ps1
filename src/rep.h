@@ -3,6 +3,11 @@
 #define REP_AT 0xA7F000
 #define REP_MAGIC 0x50533127
 #define NLOG 40
+#ifdef RESTART // ponytail: the way back to PS2 mode does not work on the console yet (the IOP does not start): left out of the menu until it does
+#define ROWS 4
+#else
+#define ROWS 2 // continue, change disc
+#endif
 typedef unsigned int u32r;
 typedef struct {
 	u32r magic, resets, mode, sdinit, found, bytes, pieces, sector0; // sector0: 1 when the image starts as a PS1 disc does

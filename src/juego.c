@@ -69,7 +69,7 @@ static void ask(int usb, const char *file, int combo) // see `ask` in ppc.c
 {
 	int i;
 	for (i = 0; i < (int)sizeof(irx_bin) - 192; i++) if (!memcmp(irx_bin + i, "NULD-PS1-ASK", 12)) {
-		irx_bin[i + 12] = usb, irx_bin[i + 13] = combo >> 8, irx_bin[i + 14] = combo, strncpy((char *)irx_bin + i + 16, file, 175);
+		irx_bin[i + 12] = usb, irx_bin[i + 13] = combo >> 8, irx_bin[i + 14] = combo, irx_bin[i + 15] = combo >> 16, strncpy((char *)irx_bin + i + 16, file, 175);
 		return;
 	}
 }

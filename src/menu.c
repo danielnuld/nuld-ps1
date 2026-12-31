@@ -3,6 +3,15 @@
 #include <kernel.h>
 #include <sifrpc.h>
 #include <sifdma.h>
+#include <iopcontrol.h>
+#include <libcdvd.h>
+#ifdef STEPS
+#include <debug.h>
+static int scr;
+#define SAY(...) do { if (!scr) init_scr(), scr = 1; scr_printf(__VA_ARGS__); } while (0)
+#else
+#define SAY(...)
+#endif
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
@@ -12,7 +21,7 @@
 #define W(a) (*(vu32 *)(a))
 #define GS(r) (*(vu64 *)(0x12000000 + (r)))
 #define PW 256
-#define PH 112
+#define PH (ROWS * 20 + 32)
 #define FBP 0x1E8 // 8 KB pages: GS memory PS1DRV leaves alone (looked for in it with games running)
 #define DIM 0x48 // how much of the game shows behind, of 0xFF
 int menu_lang, menu_240; char menu_title[80];
@@ -64,8 +73,8 @@ static void draw(const u32 *m) // m: menu[] of rep.h
 	char b[24];
 	box(0, 0, PW, PH, bg), box(0, 0, PW, 1, acid), box(0, PH - 1, PW, 1, acid), box(0, 0, 1, PH, acid), box(PW - 1, 0, 1, PH, acid);
 	text(10, 4, menu_title, white, PW - 10), box(10, 23, PW - 20, 1, gray);
-	if (m[0] > 1) { text(10, 54, say[m[0] == 2 ? 4 : 5][menu_lang], acid, PW - 10); return; }
-	for (r = 0; r < 4; r++) {
+	if (m[0] > 1) { text(10, PH / 2 - 2, say[m[0] == 2 ? 4 : 5][menu_lang], acid, PW - 10); return; }
+	for (r = 0; r < ROWS; r++) {
 		int on = m[1] == (u32)r;
 		if (r == 1 && discs < 2) continue;
 		if (on) box(6, y, PW - 12, 19, RGB(30, 40, 20)), box(6, y, 3, 19, acid);
@@ -104,11 +113,15 @@ static void state(u32 *m)
 	ee_kmode_exit(), EI();
 }
 #endif
+#ifdef RESTART
 static u32 ticks(void) { u32 t; __asm__ volatile("mfc0 %0,$9" : "=r"(t)); return t; }
-static void bye(void) // the other processor is leaving PS1 mode: wait for its PS2 start, then the console's own menu. Blue: waiting; red: it did not start
+static void bye(int off) // the other processor is leaving PS1 mode: wait for its PS2 start, then the console's own menu. Blue: waiting; red: it did not start
 {
 	static u8 inbox[256] __attribute__((aligned(64)));
 	int i, up = 0;
+#ifdef STEPS
+	u32 seen[8] = {0};
+#endif
 	DI(), GS(0xE0) = 0x400000, GS(0) = 0xA5; // only the background colour
 	ee_kmode_enter();
 	W(0xB000F590) = W(0xB000F520) | 0x10000;
@@ -118,13 +131,35 @@ static void bye(void) // the other processor is leaving PS1 mode: wait for its P
 	W(0xB000F200) = (u32)inbox & 0x1FFFFFFF, W(0xB000F220) = 0x30000; // where the IOP says hello, and that it may
 	W(0xB000F230) = W(0xB000F230); // forget what it had said
 	__asm__ volatile("sync.l\n sync.p");
-	for (i = 0; i < 1500 && !(up = W(0xB000F230) & 0x40000); i++) { u32 t = ticks(); while (ticks() - t < 2949120); } // 15 s
+	for (i = 0; i < 1500 && !(up = W(0xB000F230) & 0x40000); i++) { // 15 s
+		u32 t = ticks(); while (ticks() - t < 2949120);
+#ifdef STEPS
+		if (W(0xBC1F0000) - 0x4E554C44 < 8) for (int k = 0; k < 8; k++) seen[k] = W(0xBC1F0000 + k * 4);
+#endif
+	}
 	ee_kmode_exit();
 	if (!up) { GS(0xE0) = 0xFF; for (;;) {} }
 	SifSetReg(0x80000002, 0), SifSetReg(0x80000000, 0); // nothing of the old conversation
-	EI(), SifInitRpc(0), SifExitRpc(); // without a new one the menu never starts
-	LoadExecPS2("rom0:OSDSYS", 0, NULL);
+	EI();
+	SAY("NULD PS1: back to the PS2, step by step  (%s)\n\n drive %x %08x %x   %08x %x\n waited %d  sif %x\n\n", off ? "power off" : "restart", seen[0], seen[1], seen[2], seen[3], seen[4], i, W(0x1000F240));
+	SAY(" 1 talk to the other processor\n"); SifInitRpc(0);
+	SAY(" 2 start it again, the usual way\n"); while (!SifIopReset("", 0)); while (!SifIopSync()); SifInitRpc(0);
+#ifndef STEPS
+	if (off)
+#endif
+	{
+		SAY(" 3 the drive's chip\n"); sceCdInit(SCECdINoD);
+#ifdef STEPS
+		sceCdCLOCK c = {0}; int ok = sceCdReadClock(&c), d = sceCdGetDiskType();
+		SAY("   clock %d: %02x:%02x:%02x  disc %x\n\n PHOTO NOW. In 30 seconds: %s\n", ok, c.hour, c.minute, c.second, d, off ? "power off" : "the console's menu");
+		for (i = 0; i < 3000; i++) { u32 t = ticks(); while (ticks() - t < 2949120); }
+#endif
+		if (off) { u32 st = 0; SAY(" 4 power off\n"); i = sceCdPowerOff(&st); SAY("   %d %x\n", i, st); for (i = 0; i < 300; i++) { u32 t = ticks(); while (ticks() - t < 2949120); } }
+	}
+	SAY(" 5 the console's menu\n"); SifExitRpc();
+	LoadExecPS2("rom0:OSDSYS", 0, NULL); // also when the power stays on: better than a black screen
 }
+#endif
 static int up;
 void menu_over(void) { if (up) GS(0) = 0x10027 | DIM << 8; } // both circuits, the game at DIM and the menu at the rest
 void menu_hook(void)
@@ -134,7 +169,9 @@ void menu_hook(void)
 	__asm__ volatile("mfc0 %0,$9" : "=r"(t));
 	if (t - last < 4915200) return; // 60 times a second
 	last = t, state(m);
-	if (m[0] == 3 && m[3]) bye();
+#ifdef RESTART
+	if (m[0] == 3 && m[3]) bye(m[3] == 3);
+#endif
 	if (!m[0] || m[0] > 3) { // closed, or no answer yet
 		if (was[0]) GS(0) = 0x100A5 | (*(vu8 *)0x70001832 ? 0xFF00 : 0), was[0] = ready = up = 0; // what PS1DRV itself keeps there
 		return;
