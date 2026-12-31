@@ -21,4 +21,5 @@ typedef struct {
 	u32r part[7]; // the PowerPC's clock / 16 spent on: the card, the sound, the drive and its sectors, handing data to the PS1; and of the card's: waiting for the SIO2, emptying it, the CRC
 	u32r polls, polled; // reads of the drive's registers, and how many in the first 40 seconds
 	u32r usb[20]; // USBPROBE: see usb_probe
+	u32r menu[4]; // for the EE (menu.c): 0 closed, 1 open, 2 changing the disc, 3 restarting the console; the row; discs << 16 | the one in the drive << 8 | the one chosen; what the EE has to do: 2 restart, 3 power off
 } rep_t;

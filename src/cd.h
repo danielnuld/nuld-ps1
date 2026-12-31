@@ -13,5 +13,6 @@ void cd_write(int reg, cd_u8 v);
 int cd_live(void); // playing sound off the disc: time must be the real one, not the PS1's
 int cd_muted(void);
 cd_u32 cd_state(void); // for a report: flags, enabled, waiting answers, activity, then how often it had to ring again
+void cd_lid(int open); // changing the disc: open, change H->sectors and what sector() reads, close
 void cd_tick(cd_u32 now_us);
 int cd_dma(cd_u8 *dst, int n);             // DMA3: bytes of the data FIFO, returns how many there were

@@ -128,7 +128,9 @@ static int one(u32r lba, u8 *b) // a sector at once, for finding the image befor
 // ---- the image, read ahead a little on every tick
 #define NB 128 // sectors of 512 in the ring
 enum { SHUT, TOKEN, HALF, REST, SUM };
-static ex_file F BIG, M BIG; static u8 ring[NB * 512] BIG;
+static ex_file D[4] BIG, X BIG, M BIG; static int nd, cur; // the game's discs; X: the memory card a second disc does not have. ponytail: 4 discs, the most a game sold in the West has
+#define F D[cur]
+static u8 ring[NB * 512] BIG;
 static u32r lo, hi, left; static int st, polls, sel;
 static void shut(void) // CMD12: the card stops sending
 {
@@ -268,6 +270,33 @@ static void ack(u32r gen) // the byte has gone through, and the card has answere
 }
 static u32r askt, asks; // since when the game waits for a byte
 static void seen(u32r what) { R.port[R.ports++ % 12] = what; } // the last of what went through the port
+// The in-game menu: the game's own reads of the controller tell what is pressed, and while it is open they say that nothing is. menu.c draws it.
+static u32r mst, mrow, mdisc, m0; static u32r swal, kwas; static u32r us; // mst: rep.h, menu[0]. swal: until every button is let go
+static u8 pn, pcmd, plow; // of a conversation with controller 1: bytes sent, the command, the first half of the buttons
+#define COMBO ((u32r)ask.pad[0] << 8 | ask.pad[1])
+static void show(void) { R.menu[0] = mst, R.menu[1] = mrow, R.menu[2] = nd << 16 | cur << 8 | mdisc; }
+static void keys(u32r k) // every button held, as libpad numbers them
+{
+	u32r n = k & ~kwas; kwas = k;
+	if (swal) { if (!k) swal = 0; return; }
+	if (!mst) { if (COMBO && (k & COMBO) == COMBO) mst = swal = 1, mrow = 0, mdisc = cur; }
+	else if (mst == 1) {
+		if (n & 0x10) do mrow = (mrow + 3) & 3; while (mrow == 1 && nd < 2);
+		if (n & 0x40) do mrow = (mrow + 1) & 3; while (mrow == 1 && nd < 2);
+		if (mrow == 1 && n & 0xA0) mdisc = (mdisc + (n & 0x20 ? 1 : nd - 1)) % nd;
+		if (n & 0x2000 || (n & 0x4000 && (!mrow || (mrow == 1 && mdisc == (u32r)cur)))) mst = 0, swal = 1;
+		else if (n & 0x4000) mst = mrow == 1 ? 2 : 3, m0 = us, swal = 1;
+		if (mst == 2) cd_lid(1);
+	}
+	show();
+}
+static u32r pad(u32r v) // a byte the game takes from the controller
+{
+	if (pcmd != 0x42 || pn < 4) return v;
+	if (pn == 4) plow = v; else if (pn == 5) keys(~(plow | v << 8) & 0xFFFF);
+	if (!mst && !swal) return v;
+	return (v & ~255u) | (pn < 6 ? 0xFF : 0x80); // nothing pressed, the sticks in the middle
+}
 static void siow(u32r a, u32r v, u32r size)
 {
 	int sh;
@@ -283,6 +312,7 @@ static void siow(u32r a, u32r v, u32r size)
 		leave();
 		return;
 	}
+	if (!(a & 15) && sel) { if (pn < 255) pn++; if (pn == 1) pcmd = (v & 255) == 1; else if (pn == 2 && pcmd) pcmd = v; }
 	sh = (a & 15) == 10 ? 0 : (a & 15) == 8 && size == 4 ? 16 : -1;
 	if (sh >= 0) {
 		int was = sel, w2 = two;
@@ -295,8 +325,8 @@ static void siow(u32r a, u32r v, u32r size)
 			if (n != (c == 'R' ? 140 : c == 'W' ? 138 : c == 'S' ? 10 : 2)) R.mcodd[R.odd < 3 ? R.odd : 3 + R.odd % 3] = w, R.odd++;
 		}
 		if (!(v >> sh & 2) || v >> sh & 0x40 || two != w2) P.on = 0, // not for 3013h after 3003h: that dropped the byte on its way
-			 P.first = !!sel, P.gen++, mc_select();
-		else if (!was) P.first = 1;
+			 P.first = !!sel, P.gen++, mc_select(), pn = pcmd = 0;
+		else if (!was) P.first = 1, pn = pcmd = 0;
 		if (two) v &= ~(0xFFFFu << sh);
 	}
 	((void (*)(u32r, u32r, u32r))0xA0B12C)(a, v, size);
@@ -317,7 +347,7 @@ static u32r sior(u32r a, u32r size)
 	if ((P.on || two) && !(a & 15)) { v = P.rx ? P.out : 0xFF, P.rx = 0; asks = 0; leave(); return v; }
 	if ((P.on || two) && (a & 15) == 4) { v = 1 | P.rx << 1 | 4 | P.irq << 9; v = late(v); leave(); return v; }
 	 v = ((u32r (*)(u32r, u32r))0xA0B0B8)(a, size);
-	if ((a & 15) == 4) v = late(v); else if (!(a & 15)) asks = 0;
+	if ((a & 15) == 4) v = late(v); else if (!(a & 15)) { asks = 0; if (sel) v = pad(v); }
 	leave(); return v; }
 static int busy(void) { return sel && held < 300; } // ponytail: 0.1 s at most, for a game that never lets go
 static int sector(cd_u32 l, cd_u8 *o)
@@ -339,7 +369,7 @@ static cd_host H = {sector, irq, xa, 0};
 #ifndef GAME
 #define GAME 0
 #endif
-static u32r us, prm, tclk, tpart;
+static u32r prm, tclk, tpart;
 static void time(void) // the real clock, 442.4 MHz: a PS1 running from its ROM counts a tenth of its cycles, and the disc does not wait for it
 {
 	u32r t = now(), e;
@@ -354,6 +384,25 @@ static void time(void) // the real clock, 442.4 MHz: a PS1 running from its ROM 
 	us += e / 442;
 	cd_tick(us);
 }
+static void menu(void) // what was chosen, a little per tick
+{
+	static u32r gone; u32r i, d = us - m0;
+	if (mst == 2) { // the disc is out for 2 s: games look for the lid open, and then closed
+		if (!gone && d > 1500000 && (DEV || !busy())) {
+			if (DEV) drop = air; else take(), shut(), give();
+			gone = 1, cur = mdisc, lo = hi = 0, H.sectors = F.bytes / 2352, show();
+		} else if (gone && d > 2000000) gone = 0, cd_lid(0), mst = 0, show();
+	} else if (mst == 3) { // not before what the game saved is on the card, and its last write has had time to end
+		for (i = 0; i < 8; i++) if (mc_dirty[i] && d < 10000000) m0 += gone ? d : 0, gone = 0;
+		if (!gone) gone = 1, m0 = us; else if (d > 1600000) {
+			R.menu[3] = mrow, publish();
+			for (d = now(); now() - d < 442368 * 100;) {} // the EE lets go of this side
+			if (mrow == 3) *(volatile u8 *)0x1F402016 = 0x0F;
+			else __asm__ volatile("mtspr 308,%0; isync" ::"r"(0x30000000)); // DBCR0: the whole chip starts again, as when switched on
+			for (;;) {}
+		}
+	}
+}
 static void sound(void)
 {
 	snd_tick(now(), cd_muted());
@@ -367,7 +416,7 @@ static void tick(u32r arg)
 	u32r t = now(), n;
 	AddEvent(PERIOD, tick, 0);
 	PART(0, finish()); // nothing on the card's wires while the music is sent
-	PART(2, time()); PART(1, sound());
+	PART(2, time()); PART(1, sound()); menu();
 	n = (t - last) / 156000, last = t; // a slow PS1 ticks less often: the card catches up
 	if (n > 8) n = 8;
 	if (DEV) PART(0, ustep());
@@ -480,6 +529,17 @@ static int peek(u32r lba, u8 *b)
 	__builtin_memcpy(b, kept[i], 512);
 	return 1;
 }
+static const char *disc(int n) // the name of the game's disc n, from 0. NULL: it has no number
+{
+	static char w[176]; int i, at = 0;
+	for (i = 0; i < 175 && ask.want[i]; i++) {
+		w[i] = ask.want[i];
+		if (i > 5 && w[i] == '1' && w[i - 1] == ' ' && ((w[i - 2] | 32) == 'c' ? (w[i - 3] | 32) == 's' && w[i - 6] == '(' : (w[i - 2] | 32) == 'd' && (w[i - 3] | 32) == 'c' && w[i - 4] == '(')) at = i; // (Disc 1 or (CD 1
+	}
+	w[i] = 0;
+	if (at) w[at] += n;
+	return at || !n ? w : 0;
+}
 static int mcat;
 static int stage = 1; // not in .bss
 static u32r run(void) // called once per stage, so that the screen can tell where it stops
@@ -508,11 +568,12 @@ static u32r run(void) // called once per stage, so that the screen can tell wher
 		return 0xFEEDFACE;
 	case 6:
 		more = 0, fresh = 16;
-		R.found = R.sdinit || R.sdfail ? 99 : (ex_skip = GAME, ex_want = (const char *)ask.want, ex_find(peek, &F, &M));
+		i = R.sdinit || R.sdfail ? 99 : (ex_skip = GAME, ex_want = disc(nd), ex_find(peek, &D[nd], nd ? &X : &M));
 		publish();
-		if (!more) return 0xFEEDFACE;
-		stage = 6;
-		return 0x50000000 | R.lba;
+		if (more) { stage = 6; return 0x50000000 | R.lba; }
+		if (!nd) R.found = i;
+		if (!i && ++nd < 4 && disc(nd)) stage = 6; // the same name with the next number
+		return stage == 6 ? 0x50000000 | R.lba : 0xFEEDFACE;
 	default:
 		if (R.found || !M.n || R.save) goto last;
 		for (i = 0; i < 16; i++, mcat++) if (!one(ex_map(&M, mcat, &run), mc_data + mcat * 512)) { R.save = 2; goto last; } // unreadable: the game sees no memory card, and nothing is written
