@@ -1,6 +1,8 @@
 // The in-game menu's picture. The reader (ppc.c) reads the buttons and decides; this only shows what it says.
 // PS1DRV uses the GS's first read circuit alone: the menu goes on the second, over the game dimmed by PMODE, and the game's picture is never touched.
 #include <kernel.h>
+#include <sifrpc.h>
+#include <sifdma.h>
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
@@ -102,14 +104,26 @@ static void state(u32 *m)
 	ee_kmode_exit(), EI();
 }
 #endif
-static void bye(int what) // the other processor is about to start again, or the console to go off
+static u32 ticks(void) { u32 t; __asm__ volatile("mfc0 %0,$9" : "=r"(t)); return t; }
+static void bye(void) // the other processor is leaving PS1 mode: wait for its PS2 start, then the console's own menu. Blue: waiting; red: it did not start
 {
-	DI(), GS(0) = 0;
-	if (what == 3) for (;;) {}
+	static u8 inbox[256] __attribute__((aligned(64)));
+	int i, up = 0;
+	DI(), GS(0xE0) = 0x400000, GS(0) = 0xA5; // only the background colour
 	ee_kmode_enter();
-	W(0xB000F590) = 0x10000; // no DMA any more
-	W(0xB000F230) = W(0xB000F230); // forget what the IOP had said: its next start is waited for
-	__asm__ volatile("sync.l\n sync.p\n jr %0\n nop" ::"r"(0xBFC00000)); // where the EE starts when switched on
+	W(0xB000F590) = W(0xB000F520) | 0x10000;
+	for (i = 0; i < 10; i++) W(0xB0000000 + ((const u16 []){0x8000, 0x9000, 0xA000, 0xB000, 0xB400, 0xC000, 0xC400, 0xC800, 0xD000, 0xD400})[i]) = 0; // no DMA half way
+	W(0xB000F590) = W(0xB000F520) & ~0x10000;
+	W(0xB000F010) = W(0xB000F010); // PS1DRV's interrupts off
+	W(0xB000F200) = (u32)inbox & 0x1FFFFFFF, W(0xB000F220) = 0x30000; // where the IOP says hello, and that it may
+	W(0xB000F230) = W(0xB000F230); // forget what it had said
+	__asm__ volatile("sync.l\n sync.p");
+	for (i = 0; i < 1500 && !(up = W(0xB000F230) & 0x40000); i++) { u32 t = ticks(); while (ticks() - t < 2949120); } // 15 s
+	ee_kmode_exit();
+	if (!up) { GS(0xE0) = 0xFF; for (;;) {} }
+	SifSetReg(0x80000002, 0), SifSetReg(0x80000000, 0); // nothing of the old conversation
+	EI(), SifInitRpc(0), SifExitRpc(); // without a new one the menu never starts
+	LoadExecPS2("rom0:OSDSYS", 0, NULL);
 }
 static int up;
 void menu_over(void) { if (up) GS(0) = 0x10027 | DIM << 8; } // both circuits, the game at DIM and the menu at the rest
@@ -120,7 +134,7 @@ void menu_hook(void)
 	__asm__ volatile("mfc0 %0,$9" : "=r"(t));
 	if (t - last < 4915200) return; // 60 times a second
 	last = t, state(m);
-	if (m[0] == 3 && m[3]) bye(m[3]);
+	if (m[0] == 3 && m[3]) bye();
 	if (!m[0] || m[0] > 3) { // closed, or no answer yet
 		if (was[0]) GS(0) = 0x100A5 | (*(vu8 *)0x70001832 ? 0xFF00 : 0), was[0] = ready = up = 0; // what PS1DRV itself keeps there
 		return;

@@ -384,6 +384,27 @@ static void time(void) // the real clock, 442.4 MHz: a PS1 running from its ROM 
 	us += e / 442;
 	cd_tick(us);
 }
+static void ms(int n) { u32r t; while (n--) for (t = now(); now() - t < 442368;) {} }
+static void ps2(int off) // out of PS1 mode, which Sony's code never does: GmifSetPSMode the other way round. With that bit left on, the ROM starts a PS1 again, and the drive's chip takes no PS2 command
+{
+	volatile u8 *cd = (volatile u8 *)0x1F402016; u32r sp, msr, i, up;
+	__asm__ volatile("mfmsr %0; wrteei 0; mr %1,1" : "=r"(msr), "=r"(sp));
+	*(volatile u32r *)0x1F801604 = 0; SYNC(); // USB
+	__asm__ volatile("mtdcr 51,%0" ::"r"(0x40000000));
+	*(volatile u32r *)0x1F801450 &= ~8; SYNC(); ms(20);
+	__asm__ volatile("mtdcr 51,%0" ::"r"(0xC0000000)); ms(20);
+	if (off) {
+		for (i = 0; i < 500 && cd[1] & 0x80; i++) ms(1); // busy
+		for (i = 0; i < 16 && !(cd[1] & 0x40); i++) (void)cd[2]; // an answer nobody read
+		SYNC(); cd[0] = 0x0F; SYNC(); ms(3000); // power off; if it does not, start again
+	}
+	V(0xA04CA4) = 0x4E800020; // no hook: a PS1 disc started later is Sony's own business
+	__asm__ volatile("dcbst 0,%0; sync; icbi 0,%0; isync" ::"r"(0xA04CA4));
+	((void (*)(u32r))0xA04BF8)(0); // CoreReset(PS2 mode)
+	for (up = sp, i = 0; i < 12 && up > 0xA00000 && up < 0xC00000; i++) if (up = V(up), V(up + 4) == 0xA04E8C) { sp = up; break; } // the events are new: back to the main loop, not to who called this one
+	__asm__ volatile("mtmsr %0; isync; mr 1,%1; mtctr %2; bctr" ::"r"(msr), "r"(sp), "r"(0xA04E88));
+	__builtin_unreachable();
+}
 static void menu(void) // what was chosen, a little per tick
 {
 	static u32r gone; u32r i, d = us - m0;
@@ -397,9 +418,7 @@ static void menu(void) // what was chosen, a little per tick
 		if (!gone) gone = 1, m0 = us; else if (d > 1600000) {
 			R.menu[3] = mrow, publish();
 			for (d = now(); now() - d < 442368 * 100;) {} // the EE lets go of this side
-			if (mrow == 3) *(volatile u8 *)0x1F402016 = 0x0F;
-			else __asm__ volatile("mtspr 308,%0; isync" ::"r"(0x30000000)); // DBCR0: the whole chip starts again, as when switched on
-			for (;;) {}
+			ps2(mrow == 3);
 		}
 	}
 }
@@ -463,7 +482,6 @@ static void dma_exec(volatile u32r *c, int stop) // c: MADR, BCR, CHCR
 #ifdef USBPROBE
 #define U(r) (*(volatile u32r *)(0x1F801600 + (r)))
 #define DPCR2 (*(volatile u32r *)0x1F801570)
-static void ms(int n) { u32r t; while (n--) for (t = now(); now() - t < 442368;) {} }
 static void usb_probe(void) // before the PS1 starts: which memory does the USB controller reach in this mode? Running, it writes its frame number at HCCA + 80h every ms
 {
 	static const u32r at[2] = {0xC000, 0xA7E000}; // free in the PS1's kernel; and the PowerPC's own
