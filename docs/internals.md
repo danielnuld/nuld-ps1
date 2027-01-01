@@ -7,22 +7,31 @@ Everything here is in `src/` unless said otherwise. Addresses are the console's,
 
 ```
 NULD (EE) ──▶ ps1.elf (EE, linked at 0x01800000)
-                 ├── loads rom0:PS1DRV and hooks three of its jumps
-                 ├── SifExecModuleBuffer ──▶ ps1t1.irx (IOP)
-                 │                              └── copies ppc.bin to 0xA14000, calls it once
+                 ├── loads rom0:PS1DRV, checks that jump at 0x100021C and points it at `unpacked`
+                 │      `unpacked` (after PS1DRV has unpacked itself) patches 0x200AE8 (frame show)
+                 │      and 0x2078CC (the wait for the PS1), then jumps to 0x200000
+                 ├── SifExecModuleBuffer ──▶ t1.irx (module name ps1t1, IOP)
+                 │                              └── copies ppc.bin to 0xA14000, leaves 0xA14000 at 0xABFBD8
                  └── ExecPS2(PS1DRV) ──▶ PS1 mode (the PS1's CPU is the PowerPC on these consoles)
 ```
 
 - `ps1.elf` is linked at **0x01800000** on purpose: its entry and `show()` must live below 0x02000000,
-  where PS1DRV still has its unpacked part in RAM (`0x1000000` packed, `0x200000` unpacked).
-- `ps1t1.irx` refuses to run on a console whose IOP is a real one (`0x1F801450` bit 31 not set — i.e. not a Deckard),
-  copies `ppc.bin` byte by byte to `0xA14000` (PPC RAM; read back to check), stores `0xA14000` in `0xABFBD8`
-  and calls it. It reports the stage it stopped at through its return value.
-- The PowerPC side (`ppc.c`) is one call (`start`) that runs the search in stages; `juego.c` calls it again
-  and again until it answers `0xFEEDFACE`. The stage is kept in `.data` (not cleared) so the screen can show
-  where it got stuck.
-- When the image is found, `start()` **patches the firmware** and stays: `0xA04CA4` (the `bl` to `CoreReset`'s
-  caller) becomes `ba after_reset`. The add-on then rides the normal reset path.
+  where PS1DRV stands once unpacked (it comes packed at `0x00100000` and unpacks to `0x00200000`).
+- `t1.irx` refuses to run on a console whose IOP is a real one (`0x1F801450` bit 31 not set — i.e. not a
+  Deckard, return 5), copies `ppc.bin` byte by byte to `0xA14000` (PPC RAM, read back to check, 9 on
+  mismatch), writes `0xA14000` into `0xABFBD8` (where the console looks for it) and reads `0x1F8FFF60`,
+  which is how the PowerPC code is run and its result handed back (the comment in `irx.c` says as much:
+  "puts the PowerPC code in place and calls it once"). What it returns:
+  `13` = the PowerPC answered `0xFEEDFACE`; `17` = `0xBAD00001` (guard failed, see below); `21` = anything
+  else; `5` = not this kind of console; `9` = the copy did not take; `0x40000001 | value << 2` = the PowerPC
+  said `0x50000000 | value` (not finished: `value` is the USB step or the last sector read, call again).
+- The PowerPC side (`ppc.c`) runs one stage per call (`run()`: `switch (stage++)`), and a stage that has to
+  wait returns `0x50000000 | value` so it is called again; `0xFEEDFACE` means "this stage done".
+  `juego.c` executes the module up to 7 times while it answers 13, and inside one execution keeps calling
+  it while the answer carries the `0x40000000` mark (`do ... while (ret & 0x40000000)`).
+  The stage counter lives in `.data` (not `.bss`, which `start()` clears) so it survives between calls.
+- When the image is found, the last stage **patches the firmware** and stays: `0xA04CA4` (a `blr`) becomes
+  `ba after_reset`. The add-on then rides the normal reset path.
 
 ## Firmware hooks (PowerPC)
 
@@ -39,7 +48,8 @@ All installed in `after_reset()`, when `V(0xBE00A4)` says the console has just e
 `after_reset()` also:
 - clears `0x1F801604` — the USB controller is still running from PS2 mode and writes its frame number
   to memory every ms;
-- resets the card (`card()`), the drive (`cd_reset(&H)`), and the sound state;
+- resets the card (`card()`), the drive (`cd_reset(&H)`, which also clears the sound queue through its
+  `xa(0)` callback) and the sound counters;
 - sends `0xA80000`, 0x80000 back to the PS1 (`SEND` = `0xA03044`) because `MemMapHardware` changed tables
   that CoreReset had just sent.
 
@@ -61,8 +71,9 @@ Two very different readers behind one interface (`one()` for single sectors, the
 
 - **SD (SIO2, slot 2), PIO**: `begin()`/`end()` move bytes through the FIFO (`0x1F808260/264`) with
   `eieio; sync` on every step. 256 bytes per transfer take ~85 µs; `fly` lets the PS1 run in between and
-  whoever needs the wires finishes it first (`finish()`). Init at 400 kHz (`clock(0x78)`), then `clock(2)`.
-  The card's own clock/registers are restored by `give()` so the PS1's driver never sees a change.
+  whoever needs the wires finishes it first (`finish()`). Every conversation with the card is bracketed by
+  `take()` (saves the PS1's SIO registers, puts the port on the fast clock, div 2) and `give()` (puts them
+  back, so the PS1's driver never sees a change); the init handshake alone runs at 400 kHz (`clock(0x78)`).
 - **USB (OHCI, `0x1F801600`)**: ED/TD built by hand in `usb.c`, Bulk-Only Transport (CBW/CSW), up to
   `USB_MAX` (16 sectors, 8 KB) per transfer, straight into the ring. `usb_init`/`usb_go`/`usb_done` are a
   state machine; `ustep()` advances it once per tick. Failures re-init the controller after 1500 ticks.
@@ -75,9 +86,10 @@ Two very different readers behind one interface (`one()` for single sectors, the
 
 ## The CD controller (`cd.c`)
 
-A complete PS1 CD-ROM command interpreter — Init, Setloc, Play, ReadN/ReadS, MotorOn, Stop, Pause, Getstat,
-GetlocL, GetlocP, GetTN, GetTD, GetID, ReadTOC, Setfilter, Setmode, Mute/Demute — with the timing the BIOS
-notices:
+A PS1 CD-ROM command interpreter — Init, Setloc, Play, ReadN/ReadS, MotorOn, Stop, Pause, Getstat, GetlocL,
+GetlocP, GetTN, GetTD, GetID, ReadTOC, Setfilter, Setmode, Getparam (0x0F), Seek (0x15/0x16), the 0x19 test
+(only its 0x20 subcommand) and Mute/Demute. Forward (0x04) and Backward (0x05) are not there. With the timing
+the BIOS notices:
 
 - answers queue in `q[8]`; each has its own interrupt number and delay;
 - after an acknowledge, `quiet = now + 300`: an answer that came at once would be cleared together with
@@ -86,13 +98,14 @@ notices:
 - `GetID` answers `SCEA` regardless of the image (the licence sector is not read);
 - the lid is virtual: `cd_lid(1)` refuses reads with 0x80, `cd_lid(0)` makes the next Getstat say `stat|0x10`
   once, which is what games look for when they ask for the other disc. The menu keeps it open for 2 s;
-- sector timing: 13333 µs per sector (6667 with `mode & 0x80`), a rough seek curve of `20000 + d/3` µs;
+- sector timing: 13333 µs per sector (6667 with `mode & 0x80`, except while playing audio), a rough seek
+  curve of `20000 + d/3` µs;
 - a sector that the card cannot produce is answered as `{stat, 4}` and the drive stops — not a hang.
 
 ## The memory card (`mc.c`)
 
 Byte-level PS1 card conversation on slot 1: `81` select, `52` read, `57` write, 128-byte frames, XOR
-checksum, 1023 frames, `fresh = 8` while the image is untouched (a new card for the game). The data lives in
+checksum, 1024 frames (`0..0x3FF`), `fresh = 8` while the image is untouched (a new card for the game). The data lives in
 `mc_data[131072]`; `mc_dirty[8]` is a bit per 512 bytes the game wrote.
 - SD: every dirty 512-byte block is written back into the existing `.mcd` file (`put512`, CMD24/25), then
   CMD13 to check. USB: one transfer per dirty block (`usb_go(1, ...)`).
@@ -118,18 +131,25 @@ The PS1's SPU clock, RAM and voices are all still real; the add-on only *uses* t
 - Every block written is **read back** through DMA channel 4 and compared (`same()`); damaged blocks are sent
   again, and after repeated failures `snd.blind` stops looking. The game's bytes at those places are saved
   (`keep/ours`) and restored when the music ends (`mend`), 3 pieces per tick.
-- The game's own voices are left alone except when their samples land inside our ring: `hush()` disables
-  them (`KON`/`KOFF`) so they cannot play forever; their release value is put back afterwards.
-- `spur`/`spuw` hide the two voices: reads of their registers return 0, writes are dropped while `snd_on()`.
+- The game's own voices are left alone except when their samples land inside our ring: `hush()` zeroes
+  the voice's release rate and turns it off through `KOFF` so it cannot play for ever, and puts the release
+  back on the next tick (one voice per tick).
+- `spur`/`spuw` hide the two voices while `snd_on()`: reads of the voice registers below `0x1F801D80`
+  return 0 (the half word at `(a & 15) == 12` keeps its upper half on a 32-bit read), writes there are
+  dropped, and the `KON`/`KOFF` bits of voices 22 and 23 are masked out. Everything else goes straight to
+  the chip.
+- The add-on follows the CD volume and switch the game sets (`CNT` bit 0, `CDL`/`CDR`): they become the
+  volume of our two voices, and 0 when the game mutes or switches the CD off.
 - Reading the chip's `ENDX` on the first pass calibrates the sample rate (`sample`, 10031 to start).
-- What it will not do: 8-bit XA or rates outside the ones the tables know (`c & 0x32` is refused), and the
-  loudness bytes of a CD-DA frame stay at 0.
+- What it will not do: 8-bit XA or rates outside the ones the tables know (`c & 0x32` is refused); a CD-DA
+  frame is re-encoded sample by sample, with no loudness or emphasis handling of its own.
 
 ## The in-game menu (`menu.c` on the EE, `keys()`/`pad()` on the PowerPC)
 
-- The PPC watches the game's **own** polls of controller 1 (`siow` counts bytes, `pad()` sees the buttons)
-  and compares them with the combo (default L1+L2+R1+R2+START+SELECT, or what NULD passes in `ask.pad`).
-  While the menu is open, the replies say nothing is pressed and the sticks are centred.
+- The PPC watches the game's **own** polls of controller 1 (command 0x42: `pad()` sees the buttons, `keys()`
+  holds them) and compares them with the combo NULD passed in `ask.pad` (a 16-bit libpad mask; if it is 0
+  the menu never opens). While the menu is open, the replies say nothing is pressed and the sticks are
+  centred. Every button also has to be let go before the combo counts again (`swal`).
 - The chosen row, the disc and what the EE has to do are in `rep_t.menu[]` (see below).
 - The EE draws into the GS's **second** read circuit over the dimmed game (PMODE `DIM`), in `0x1E8`
   (8 KB pages), and uploads straight to the GIF FIFO only when PS1DRV's VIF1 is idle.
@@ -142,12 +162,14 @@ The PS1's SPU clock, RAM and voices are all still real; the add-on only *uses* t
 ## Telemetry (`rep.h`)
 
 `rep_t` lives at `0xA7F000` in PPC RAM and the EE reads it at `0xBC000000 + REP_AT` (big-endian swapped).
-It has: magic, resets, mode, card init step, search result, size, sector0, ticks, commands (with a ring of
-the last 40 command bytes in `log[]`), interrupts, sectors, DMAs, late reads, opens, bad CRCs, card failures,
-slowest tick, the image name, the PPC clock, search progress (`reads`, `lba`, `mark`), time spent per part
-(`part[7]`: card, sound, drive/sectors, DMA, CRC...), 24 windows of 10 s with PS1 cycles and bad sectors,
-save counters and the odd card conversations (`mcodd[]`), the SIO port log (`ports[]`), the Tekken 3 rescue
-(`nudged`, `stuckat`, `stuckp`, `stucks`), `menu[4]`, and `usb[20]` for the probe.
+It has: magic, resets, mode, card init step, search result, size, sector0, ticks, commands (40 words in
+`log[]`, each command << 24 | its parameters: the first 16, then the latest), interrupts, sectors, DMAs,
+late reads, opens, bad CRCs, card failures, slowest tick, the image name, the PPC clock, search progress
+(`reads`, `lba`, `mark`), time spent per part (`part[7]`: card, sound, drive and its sectors, handing data to
+the PS1; and of the card's own: waiting for the SIO2, emptying it, the CRC), 24 windows of 10 s with PS1
+cycles and bad sectors, save counters and the odd card conversations (`mcodd[6]`), the SIO port log
+(`ports`, `port[12]`), the Tekken 3 rescue (`nudged`, `stuckat`, `stuckp`, `stucks`), `menu[4]`, and
+`usb[20]` for the probe.
 
 `-DWHERE` adds where the PS1 was at the last interrupts (EPC, voice registers, the code around it);
 `-DUSBPROBE` runs the controller probe in `usb_probe()` before the PS1 starts.
@@ -172,7 +194,8 @@ module. The arrays are copied by hand to `0xA14000` anyway, so their place insid
 `./test.sh` runs, without a console: the USB driver against a simulated OHCI controller and stick
 (`test_usb.c`), the memory card's byte protocol (`test_mc.c`), the CD controller with a synthetic image
 (`test_cd.c`), the XA/CD-DA re-encoder read back with a decoder built from the format's rules (`test_xa.c`)
-and the `.cue` reader (`test_cue.c`). Those five pass under `-fsanitize=address,undefined`.
+and the `.cue` reader (`test_cue.c`). Four of the five (mc, cd, xa, cue) run under
+`-fsanitize=address,undefined`; the USB one is built with its simulator macros instead.
 
 `CHECK=1` compares `ppc.sha256` with the built `ppc.bin`. The hash is one clang version's output; with a
 different one the same source gives different bytes, so a mismatch means "this is not the binary that was
