@@ -27,5 +27,7 @@ The hash in `ppc.sha256` is the output of one clang version: with another one th
 
 How it works inside (the three pieces, the firmware hooks, timing, the card, the sound ring, the menu, the telemetry and what is not done yet) is in [`docs/internals.md`](docs/internals.md).
 
+`ppc.sha256` pins the PowerPC code that was tried on a console. Any change to the PowerPC sources (`ppc.c`, `cd.c`, `cue.c`, `exfat.c`, `snd.c`, `xa.c`, `mc.c`, `usb.c`) makes it differ, and so does another compiler; a `CHECK=1` build after such a change is not the binary that was tested and should be tried on a console before the pin is written again.
+
 The places where the console's PowerPC code is hooked are those documented by [PPC-Monitor](https://github.com/israpps/PPC-Monitor) (MIT), and the public technical notes of
 [DKWDRV](https://github.com/DKWDRV/DKWDRV), which also loads PS1 games from USB, were a help. No code of DKWDRV is used. Thank you both.
