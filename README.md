@@ -1,12 +1,14 @@
-# NULD: PS1 games on the console's own PS1 hardware
+# NULD: PS1 games in the console's own PS1 mode, without POPS
 
 > **Support the project.** NULD and this add-on are free and made in spare time. If you enjoy them, please consider a
 > donation through [GitHub Sponsors](https://github.com/sponsors/danielnuld) or [Ko-fi](https://ko-fi.com/danielnuld): it
 > helps keep the project going. Thank you to everyone who donates, tests or reports a problem.
 
-An addon for [NULD](https://github.com/danielnuld/nuld). `ps1.elf` turns the PS2 into the PS1 it has inside and feeds it
-a game from a USB drive or an SD card (MX4SIO) instead of the disc drive. The game's code runs on the real hardware;
+An addon for [NULD](https://github.com/danielnuld/nuld). `ps1.elf` starts the PS1 mode of the PS2, the one it uses for an original disc, and feeds it
+a game from a USB drive or an SD card (MX4SIO) instead of the disc drive. POPS is not used:
 only the disc drive, its music and voices, and the memory card are provided by software. No game and no BIOS is included.
+
+On these consoles Sony replaced the PS1's processor with a PowerPC that runs its code, and that is where the add-on lives.
 
 - Consoles: SCPH-75000 and 77000 with ROM 2.20 (checked on an SCPH-75001).
 - Games: `PS1/*.bin` (2352 bytes per sector) or `POPS/*.VCD`. Saves go to `<game>.mcd`, next to the game.
@@ -20,4 +22,5 @@ only the disc drive, its music and voices, and the memory card are provided by s
 `./test.sh` runs the checks that need no console.
 `CHECK=1 ./build.sh` also refuses to build PowerPC code other than the one tried on a console (`ppc.sha256`).
 
-The places where the console's PowerPC code is hooked are those documented by [PPC-Monitor](https://github.com/israpps/PPC-Monitor) (MIT). Thank you.
+The places where the console's PowerPC code is hooked are those documented by [PPC-Monitor](https://github.com/israpps/PPC-Monitor) (MIT), and the public technical notes of
+[DKWDRV](https://github.com/DKWDRV/DKWDRV), which also loads PS1 games from USB, were a help. No code of DKWDRV is used. Thank you both.
