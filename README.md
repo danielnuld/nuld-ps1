@@ -21,6 +21,7 @@ On these consoles Sony replaced the PS1's processor with a PowerPC that runs its
 `./build.sh NULD_DIR [OUT]` builds `ps1.elf`; NULD_DIR is a checkout of NULD (its loading curtain is used). It needs ps2dev, clang and lld.
 `./test.sh` runs the checks that need no console.
 `CHECK=1 ./build.sh` also refuses to build PowerPC code other than the one tried on a console (`ppc.sha256`).
+The hash in `ppc.sha256` is the output of one clang version: with another one the same source gives different bytes and `CHECK=1` fails. clang 16 and 19 do not reproduce it here; if yours does not either, build without `CHECK=1` and see the hash it reports.
 
 The places where the console's PowerPC code is hooked are those documented by [PPC-Monitor](https://github.com/israpps/PPC-Monitor) (MIT), and the public technical notes of
 [DKWDRV](https://github.com/DKWDRV/DKWDRV), which also loads PS1 games from USB, were a help. No code of DKWDRV is used. Thank you both.
