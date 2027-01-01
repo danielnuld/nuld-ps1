@@ -64,7 +64,7 @@ static void command(cd_u8 c)
 	case 0x10: if (!last[15]) error(0x80); else answer(3, 1000, last + 12, 8); break; // GetlocL
 	case 0x11: a = track(pos), r[0] = bcd(a), r[1] = 1, msf(r + 2, pos - begins(a)), msf(r + 5, pos + 150), answer(3, 1000, r, 8); break; // GetlocP
 	case 0x13: r[0] = now_stat(), r[1] = 1, r[2] = H->tracks > 1 ? bcd(H->tracks) : 1, answer(3, 1000, r, 3); break; // GetTN
-	case 0x14: a = unbcd(prm[0]); if (a < 0 || a > (H->tracks > 1 ? H->tracks : 1)) { error(0x10); break; } r[0] = now_stat(), msf(r + 1, (a ? begins(a) : H->sectors) + 150), answer(3, 1000, r, 3); break; // GetTD
+	case 0x14: a = unbcd(prm[0]); if (a < 0 || a > (H->tracks > 1 ? H->tracks : 1)) { error(0x10); break; }	r[0] = now_stat(), msf(r + 1, (a ? begins(a) : H->sectors) + 150), answer(3, 1000, r, 4); break; // GetTD: stat and three bytes of time
 	case 0x15: case 0x16: st(3, 1000), go(SEEK); break;
 	case 0x19: if (prm[0] == 0x20) { static const cd_u8 v[4] = {0x94, 0x09, 0x19, 0xC0}; answer(3, 1000, v, 4); } else error(0x10); break;
 	case 0x1A: { static const cd_u8 id[8] = {2, 0, 0x20, 0, 'S', 'C', 'E', 'A'}; st(3, 1000), answer(2, 5000, id, 8); break; } // GetID. ponytail: the region should come from the image's licence
