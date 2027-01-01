@@ -475,6 +475,14 @@ static void tick(u32r arg)
 	t = now() - t, R.used += t;
 	if (t > R.slowest) R.slowest = t;
 	R.now = now(), R.cd = cd_state(), R.istat = V(0xBE040C), R.imask = V(0xBE0410), R.sr = V(0xBE0374), R.epc = V(0xBE037C);
+#ifdef WHERE
+	if (!(R.ticks & 63)) R.pcs[R.ticks / 64 % 12] = R.epc;
+	if (!(R.ticks & 1023)) {
+		R.ch4[0] = V(0xBE040C), R.ch4[1] = *(volatile u32r *)0x1F8010C8, R.ch4[2] = *(volatile u32r *)0x1F8010F4, R.ch4[3] = *(volatile unsigned short *)0x1F801DAA << 16 | *(volatile unsigned short *)0x1F801DAE;
+		for (n = 0; n < 24; n++) R.voice[n][0] = *(volatile unsigned short *)(0x1F801C06 + n * 16) << 16 | *(volatile unsigned short *)(0x1F801C0C + n * 16), R.voice[n][1] = *(volatile unsigned short *)(0x1F801C0E + n * 16);
+		if ((R.epc & 0x1FFFFFFF) - 0x100 < 0x1FFEC0) for (n = 0; n < 24; n++) R.ram[n] = __builtin_bswap32(*(volatile u32r *)(0x40000000 + (R.epc & 0x1FFFFC) - 48 + n * 4));
+	}
+#endif
 	if (!(++R.ticks & 31)) { if (DEV) for (n = 0; n < 8; n++) R.usb[n] = ((u32r *)&usb)[n]; publish(); }
 	leave();
 }

@@ -68,8 +68,12 @@ static int put(unsigned a, const unsigned char *b) // 64 bytes, between two of t
 #define LOAN ((volatile unsigned char *)0x40000100) // bytes of the PS1's RAM: the channel reaches nothing else, and the PS1 stands still meanwhile
 static int back(unsigned a, unsigned char *b) // CH bytes out of the chip's memory; 0 = not now, -1 = the channel hung
 {
-	static unsigned char keep[CH]; unsigned t, ma = IO(0xC0), bc = IO(0xC4), en = IO(0xF0), ic = IO(0xF4), pace = IO(0x14); int c = RD(CNT), old = RD(TSA), i, ok = 1;
-	if (IO(0xC8) & 0x1000000 || ic & 0x10000000) return 0; // the game's own transfer, or its notice not seen yet
+	static unsigned char keep[CH]; unsigned t, ma, bc, en, ic, pace; int c, old, i, ok = 1;
+	// The game's own transfer, or its notice not seen yet. In this order: the transfer goes on while the PS1 stands still, and one that ended between the two looks lost its notice. Marvel vs. Capcom waits for it forever
+	if (IO(0xC8) & 0x1000000) return 0;
+	SYNC(); rest(440); // 1 us: the notice may come a moment after
+	if ((ic = IO(0xF4)) & 0x10000000) return 0;
+	ma = IO(0xC0), bc = IO(0xC4), en = IO(0xF0), pace = IO(0x14), c = RD(CNT), old = RD(TSA);
 	snd.pace = pace;
 	for (i = 0; i < CH; i++) keep[i] = LOAN[i];
 	WR(CNT, c & ~0x30), wait(0x30, 0), WR(TSA, a >> 3), RD(TSA), rest(1000);
@@ -114,17 +118,19 @@ static int send(unsigned a, const unsigned char *b) // put, look, and again if i
 	if (++row == 8) snd.blind = 2; // reading does not work here: as before, without looking
 	return 1;
 }
-static unsigned laid[2 * SIDE / CH]; static int used; // sums of what we last left in each piece of the ring; 0: it is the game's; 1: ours, but it may have arrived damaged
-static unsigned char held[2 * SIDE] BIG, has[2 * SIDE / CH]; // what the game had there
+#define DOOR (2 * SIDE / CH) // one piece more, right below the ring: blocks that end a voice. A sound of the game's that starts further down stops there instead of walking into the music and never ending
+#define AT(p) ((p) == DOOR ? BASE - CH : BASE + (p) * CH)
+static unsigned laid[DOOR + 1]; static int used; // sums of what we last left in each piece of the ring; 0: it is the game's; 1: ours, but it may have arrived damaged
+static unsigned char held[2 * SIDE + CH] BIG, has[DOOR + 1]; // what the game had there
 #define MARK(b) (sum(b) | 0x10000)
 static int ours(unsigned p, unsigned char *g) // is it still what we left there? 0 = the game's, and g holds it; -1 = not now; -2 = cannot tell
 {
 	static unsigned char h[CH]; int i, k, n, same = 0;
 	if (laid[p] == 1) return 1;
-	if ((k = back(BASE + p * CH, g)) < 1) goto no;
+	if ((k = back(AT(p), g)) < 1) goto no;
 	for (n = 0; n < 16; n++) { // a reading may come wrong: three alike, five where our music was, or ours
 		if (laid[p] && MARK(g) == laid[p]) return 1;
-		if ((k = back(BASE + p * CH, h)) < 1) goto no;
+		if ((k = back(AT(p), h)) < 1) goto no;
 		for (i = 0; i < CH && g[i] == h[i]; i++) {}
 		if (i < CH) same = 0; else if (++same == (laid[p] ? 4 : 2)) return 0;
 		for (i = 0; i < CH; i++) g[i] = h[i];
@@ -143,15 +149,22 @@ static int keep(unsigned p) // before our music goes over a piece: put the game'
 	else if (!laid[p]) has[p] = 0;
 	return laid[p] = 1;
 }
+static int door(void) // looked at once per round: the game may have brought something there
+{
+	static unsigned char b[CH] __attribute__((aligned(4))); int i; // put() takes halfwords, and here a misaligned one stops the console
+	for (i = 1; i < CH; i += 16) b[i] = 1;
+	if (!keep(DOOR) || !send(AT(DOOR), b)) return 0;
+	return used = 1, laid[DOOR] = MARK(b);
+}
 static void mend(void) // the music is over: everything back in its place, three pieces per tick
 {
 	static unsigned char g[CH]; static unsigned p; int i, n = 0, k;
-	for (i = 0; i < 2 * SIDE / CH; i++, p = (p + 1) % (2 * SIDE / CH)) {
+	for (i = 0; i <= DOOR; i++, p = (p + 1) % (DOOR + 1)) {
 		if (!laid[p]) continue;
 		if (n++ == 3) return;
 		k = snd.blind || !has[p] ? -2 : ours(p, g);
 		if (k == -1) return;
-		if (k == 1) { laid[p] = 1; if (!send(BASE + p * CH, held + p * CH)) return; }
+		if (k == 1) { laid[p] = 1; if (!send(AT(p), held + p * CH)) return; }
 		laid[p] = 0;
 	}
 	used = 0;
@@ -243,7 +256,7 @@ void snd_tick(unsigned clock, int muted)
 		a = (wrote % e * 16 + off) % SIDE, b = q[i].d[side] + off;
 		if (sum(b) != q[i].sum[side][off / CH]) { snd.spoiled++; for (l = 0; l < CH; l++) b[l] = 0; q[i].sum[side][off / CH] = sum(b); } // silence, rather than noise
 		r = b[CH - 15]; if (a + CH == SIDE) b[CH - 15] = 3; // the last block goes back to the first
-		l = lock(), e = keep((side * SIDE + a) / CH) && send(BASE + side * SIDE + a, b), unlock(l), l = MARK(b), b[CH - 15] = r;
+		l = lock(), e = (a || side || door()) && keep((side * SIDE + a) / CH) && send(BASE + side * SIDE + a, b), unlock(l), l = MARK(b), b[CH - 15] = r;
 		if (!e) goto out;
 		used = 1, laid[(side * SIDE + a) / CH] = l;
 		if ((off += CH) == (unsigned)q[i].len) {
