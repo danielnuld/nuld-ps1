@@ -195,7 +195,8 @@ IOP needs is probably stale — those are the two places to look.
 target, and lld. `llvm-objcopy` is found under whatever name the distribution gives it (`-18`, `-19`, none).
 The arrays it embeds (`ppc.bin`, `t1.irx`) are `aligned(16)`: LOADCORE accepts no more than 16 bytes per
 section, and newer gcc carries a 64-byte symbol alignment to the section, which makes `srxfixup` refuse the
-module. The arrays are copied by hand to `0xA14000` anyway, so their place inside the module does not matter.
+module. `ppc_bin` is copied by hand to `0xA14000`, which is 64-byte aligned, and `irx_bin` is handed to
+`SifExecModuleBuffer`, so their own alignment inside the program does not matter.
 
 `./test.sh` runs, without a console: the USB driver against a simulated OHCI controller and stick
 (`test_usb.c`), the memory card's byte protocol (`test_mc.c`), the CD controller with a synthetic image

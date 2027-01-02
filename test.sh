@@ -1,6 +1,6 @@
 #!/bin/bash
 # the checks that need no console: the USB driver against a simulated controller, the memory card's conversation,
-# the CD controller, the XA/CD-DA re-encoder and the .cue reader. cd.c, xa.c and cue.c run with assertions on
+# the CD controller, the XA/CD-DA re-encoder and the .cue reader. The last four run under -fsanitize=address,undefined
 set -e
 cd "$(dirname "$0")"; T=$(mktemp -d); trap 'rm -rf $T' EXIT
 gcc -O1 -g -Wall -no-pie -fno-pie -DUSB_TEST '-DBIG=' -Isrc -o $T/usb tests/test_usb.c src/usb.c && $T/usb
