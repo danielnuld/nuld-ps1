@@ -19,9 +19,15 @@ NULD (EE) ──▶ ps1.elf (EE, linked at 0x01800000)
   where PS1DRV stands once unpacked (it comes packed at `0x00100000` and unpacks to `0x00200000`).
 - `t1.irx` refuses to run on a console whose IOP is a real one (`0x1F801450` bit 31 not set — i.e. not a
   Deckard, return 5), copies `ppc.bin` byte by byte to `0xA14000` (PPC RAM, read back to check, 9 on
-  mismatch), writes `0xA14000` into `0xABFBD8` (where the console looks for it) and reads `0x1F8FFF60`,
-  which is how the PowerPC code is run and its result handed back (the comment in `irx.c` says as much:
-  "puts the PowerPC code in place and calls it once"). What it returns:
+  mismatch), writes `0xA14000` into `0xABFBD8` and reads `0x1F8FFF60`.
+  That read is the call: `0xABFBD8` is the function pointer the emulator uses as the handler of the
+  `0x1F8FFF60` "device", so a load from `0x1F8FFF60` jumps to whatever is in it and returns the value.
+  PPC-Monitor does the same thing with the same two addresses and names it:
+  "Replace func ptr for 0x1f8fff60 with address of the patch" / "Trigger jump to patch by reading from
+  0x1f8fff60" (`patch_loader_irx/patch_loader.c`, MIT; it also fixes the load address at `0xA14000`, the
+  `DelayThread(1000)` every 100 bytes and the `0xFEEDFACE` answer, which is where those come from).
+  The add-on never puts the old pointer back, so every later read of `0x1F8FFF60` runs it again.
+  Its return value:
   `13` = the PowerPC answered `0xFEEDFACE`; `17` = `0xBAD00001` (guard failed, see below); `21` = anything
   else; `5` = not this kind of console; `9` = the copy did not take; `0x40000001 | value << 2` = the PowerPC
   said `0x50000000 | value` (not finished: `value` is the USB step or the last sector read, call again).
