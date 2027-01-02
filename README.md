@@ -18,9 +18,14 @@ On these consoles Sony replaced the PS1's processor with a PowerPC that runs its
 - Tried on the console: Tony Hawk's Pro Skater, Tekken 3, Marvel vs. Capcom, and the start of Resident Evil 2.
 - Not yet: other consoles (fat models included: they have a different processor).
 
-`./build.sh NULD_DIR [OUT]` builds `ps1.elf`; NULD_DIR is a checkout of NULD (its loading curtain is used). It needs ps2dev, clang and lld.
-`./test.sh` runs the checks that need no console.
+`./build.sh NULD_DIR [OUT]` builds `ps1.elf`; NULD_DIR is a checkout of NULD (its loading curtain is used). It needs ps2dev (EE and IOP compilers, `srxfixup`), clang with the `powerpc` target, lld, and `llvm-objcopy` under whichever name the distribution gives it (`-18`, `-19`, none).
+
+`./test.sh` runs the checks that need no console: the USB driver against a simulated controller, the memory card's protocol, the CD controller against a synthetic image, the XA/CD-DA re-encoder and the `.cue` reader. The last four are built with `-fsanitize=address,undefined`; the USB one uses its simulator macros.
+
 `CHECK=1 ./build.sh` also refuses to build PowerPC code other than the one tried on a console (`ppc.sha256`).
+The hash in `ppc.sha256` is the output of one compiler on one source: another clang gives different bytes for the same source, and so does any change to the PowerPC sources (`ppc.c`, `cd.c`, `cue.c`, `exfat.c`, `snd.c`, `xa.c`, `mc.c`, `usb.c`). A `CHECK=1` build after such a change is therefore not the binary that was tried on a console, and has to be tried before the pin is written again. clang 16, 18 and 19 do not reproduce the pinned hash here; if yours does not either, build without `CHECK=1` and see the hash it reports.
+
+How it works inside (the three pieces, the firmware hooks, timing, the card, the sound ring, the menu, the telemetry and what is not done yet) is in [`docs/internals.md`](docs/internals.md).
 
 The places where the console's PowerPC code is hooked are those documented by [PPC-Monitor](https://github.com/israpps/PPC-Monitor) (MIT), and the public technical notes of
 [DKWDRV](https://github.com/DKWDRV/DKWDRV), which also loads PS1 games from USB, were a help. No code of DKWDRV is used. Thank you both.
